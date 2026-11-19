@@ -9,17 +9,8 @@ use ServerPulse\Agent\Services\ConfigService;
 beforeEach(function () {
     $this->app->register(ServerPulseServiceProvider::class);
 
-    $apiKey = env('SERVERPULSE_API_KEY');
-
-    if (empty($apiKey)) {
-        throw new RuntimeException(
-            'SERVERPULSE_API_KEY env var required. Run: $env:SERVERPULSE_API_KEY="your-key"'
-        );
-    }
-
     config([
         'services.serverpulse.api_base' => env('SERVERPULSE_API_BASE', 'http://192.168.68.131:3000'),
-        'services.serverpulse.api_key' => $apiKey,
     ]);
 });
 

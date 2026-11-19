@@ -80,6 +80,11 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
     private array $discovery = [];
 
     /**
+     * @var array<string, mixed>
+     */
+    private array $meta = [];
+
+    /**
      * Optional initial tail for a channel with no cursor yet.
      *
      * The server normally sends `log_first_run_bytes = 32768`, so a new
@@ -128,7 +133,10 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
      */
     public function extraPayload(): array
     {
-        return ['log_channels' => $this->discovery];
+        return [
+            'log_channels' => $this->discovery,
+            'logs_meta' => $this->meta,
+        ];
     }
 
     /**
@@ -154,10 +162,22 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
 
         $channels = $this->normalizeChannels($config['log_channels'] ?? []);
         $paths = $this->normalizeLogPaths($config['log_paths'] ?? []);
+        $scanned = [];
+
+        $this->meta = [
+            'project_id' => is_string($config['project_id'] ?? null) ? $config['project_id'] : null,
+            'selection' => $channels,
+            'path_count' => 0,
+            'first_run_bytes' => $this->firstRunBytes,
+            'state_version' => self::STATE_VERSION,
+            'scanned' => [],
+        ];
 
         if ($channels === [] && $paths === []) {
             $paths = $this->resolveDefaultLogPaths();
         }
+
+        $this->meta['path_count'] = count($paths);
 
         $targets = $this->resolveTargets($channels, $paths);
 
@@ -183,6 +203,34 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
             $this->firstRunBytes = max($this->firstRunBytes, self::DEFAULT_FIRST_RUN_BYTES);
         }
 
+        // Tail a channel that newly enters the selection, even if it had a
+        // cursor from an earlier selection. Saving a channel and seeing an
+        // empty row because its cursor is already at EOF is the most common
+        // source of "the agent is not sending my logs" reports.
+        $previousSelection = $cursors['__selection'] ?? null;
+
+        if (is_string($previousSelection) && $this->firstRunBytes > 0) {
+            $previousChannels = $previousSelection === '' ? [] : explode('|', $previousSelection);
+            $newChannels = array_diff($channels, $previousChannels);
+
+            foreach ($newChannels as $newChannel) {
+                unset($cursors['channel:'.$newChannel]);
+            }
+        }
+
+        $cursors['__selection'] = $this->selectionKey($channels);
+
+        // Upgrading a project from `log_first_run_bytes: 0` (start at EOF) to
+        // a real tail should backfill the already tracked channels once.
+        $previousFirstRunBytes = $cursors['__first_run_bytes'] ?? null;
+
+        if ($previousFirstRunBytes !== null && (int) $previousFirstRunBytes === 0 && $this->firstRunBytes > 0) {
+            foreach ($channels as $channel) {
+                unset($cursors['channel:'.$channel]);
+            }
+        }
+
+        $cursors['__first_run_bytes'] = $this->firstRunBytes;
         $cursors['__version'] = self::STATE_VERSION;
         $next = $cursors;
         $results = [];
@@ -204,11 +252,25 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
                 $next[$target['key']] = $state;
             }
 
+            if (count($scanned) < self::MAX_FILES * 8) {
+                $scanned[] = [
+                    'channel' => $target['channel'],
+                    'path' => $target['resolved_path'],
+                    'offset' => $state['offset'] ?? $result['to_offset'],
+                    'new_bytes' => $result['from_offset'] !== null && $result['to_offset'] !== null
+                        ? max(0, (int) $result['to_offset'] - (int) $result['from_offset'])
+                        : 0,
+                    'count' => $result['count'],
+                    'error' => $result['error'],
+                ];
+            }
+
             if ($this->shouldReport($result)) {
                 $results[] = $result;
             }
         }
 
+        $this->meta['scanned'] = $scanned;
         $this->pendingState = $next;
 
         return $results;
@@ -783,6 +845,17 @@ class LogsCollector extends BaseCollector implements CommitsAfterReport, Provide
     private function minLevel(): int
     {
         return self::LEVELS[self::DEFAULT_MIN_LEVEL];
+    }
+
+    /**
+     * @param  string[]  $channels
+     */
+    private function selectionKey(array $channels): string
+    {
+        $sorted = $channels;
+        sort($sorted);
+
+        return implode('|', $sorted);
     }
 
     /**

@@ -19,9 +19,10 @@ ServerPulse monitoring and license agent for Laravel applications. A zero-config
 ```
 artisan serverpulse:report (every 60s)
   ├── ConfigService::get()
-  │     ├── Cache hit (<300s) → return cached config
-  │     ├── Cache stale → GET /v1/agent/config
-  │     └── Network error → stale cache or fallback defaults
+  │     ├── GET /v1/agent/config with If-None-Match (every run)
+  │     ├── 304 → keep cached config
+  │     ├── 200 → replace cache and store the ETag
+  │     └── Network/429/5xx → stale cache or fallback defaults
   ├── 9 Collectors (run only if enabled in config)
   │     ├── ServerCollector          — CPU, RAM, disk, uptime
   │     ├── WebServerCollector       — nginx/apache, connections
@@ -57,7 +58,7 @@ Subsequent runs:
 **Key behaviors:**
 - `config('services.serverpulse.api_base')` is the bootstrap default
 - `resolveApiBase()` checks cache for `__api_base_url` → falls back to config value
-- Server can migrate all agents progressively as they refresh config every 5 minutes
+- Server can migrate all agents progressively as they revalidate on the next report
 - Zero client interaction required
 
 ## Development
