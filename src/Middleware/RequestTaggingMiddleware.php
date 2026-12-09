@@ -119,12 +119,6 @@ class RequestTaggingMiddleware
                 'X-Agent-Domain' => $configService->resolveAgentDomain(),
             ];
 
-            $apiKey = $configService->resolveApiKey();
-
-            if ($apiKey !== null) {
-                $headers['X-API-Key'] = $apiKey;
-            }
-
             Http::withHeaders($headers)->withOptions(['timeout' => 5, 'connect_timeout' => 3])
                 ->post($apiBase.'/v1/agent/report', $payload);
 

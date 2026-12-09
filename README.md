@@ -2,6 +2,19 @@
 
 ServerPulse monitoring and license agent for Laravel applications. A zero-config, headless Composer package that collects server and application metrics every 60 seconds and reports them to the central ServerPulse API.
 
+## Compatibility
+
+| | Supported |
+|---|---|
+| PHP | 8.1 – 8.5 |
+| Laravel | 10, 11, 12, 13 |
+
+One codebase covers all of them. The package only touches `illuminate/console`,
+`illuminate/http` and `illuminate/support`, and uses APIs that are identical across those majors, so
+there are no version branches and no conditional shims. The suite here runs against the newest major
+in the dev lock; the older majors are covered by the published constraints and can be checked with
+`composer update --with laravel/framework:^12.0 --with orchestra/testbench:^10.0 --dry-run`.
+
 ## Philosophy
 
 | Decision | Rationale |
@@ -19,9 +32,10 @@ ServerPulse monitoring and license agent for Laravel applications. A zero-config
 ```
 artisan serverpulse:report (every 60s)
   ├── ConfigService::get()
-  │     ├── Cache hit (<300s) → return cached config
-  │     ├── Cache stale → GET /v1/agent/config
-  │     └── Network error → stale cache or fallback defaults
+  │     ├── GET /v1/agent/config with If-None-Match (every run)
+  │     ├── 304 → keep cached config
+  │     ├── 200 → replace cache and store the ETag
+  │     └── Network/429/5xx → stale cache or fallback defaults
   ├── 9 Collectors (run only if enabled in config)
   │     ├── ServerCollector          — CPU, RAM, disk, uptime
   │     ├── WebServerCollector       — nginx/apache, connections
@@ -57,7 +71,7 @@ Subsequent runs:
 **Key behaviors:**
 - `config('services.serverpulse.api_base')` is the bootstrap default
 - `resolveApiBase()` checks cache for `__api_base_url` → falls back to config value
-- Server can migrate all agents progressively as they refresh config every 5 minutes
+- Server can migrate all agents progressively as they revalidate on the next report
 - Zero client interaction required
 
 ## Development

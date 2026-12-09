@@ -45,6 +45,7 @@ function spWriteReportConfig(string $dir, array $overrides = []): string
         'log_first_run_bytes' => 32768,
         'git_paths' => [],
         'collect' => ['logs' => true],
+        '__validated_at' => time(),
     ], $overrides)));
 
     return $path;
@@ -55,7 +56,6 @@ beforeEach(function () {
     Http::preventStrayRequests();
     config([
         'services.serverpulse.api_base' => 'https://test.example.com',
-        'services.serverpulse.api_key' => 'test_key_123',
     ]);
 });
 
@@ -99,7 +99,7 @@ it('runs report command and sends payload to API', function () {
 
 it('exits when agent is disabled in config', function () {
     $cachePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'test_disabled_cache';
-    file_put_contents($cachePath, json_encode(['enabled' => false]));
+    file_put_contents($cachePath, json_encode(['enabled' => false, '__validated_at' => time()]));
 
     $this->app->instance(ConfigService::class, new ConfigService($cachePath));
 
