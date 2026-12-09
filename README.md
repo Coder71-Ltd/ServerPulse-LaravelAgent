@@ -2,6 +2,19 @@
 
 ServerPulse monitoring and license agent for Laravel applications. A zero-config, headless Composer package that collects server and application metrics every 60 seconds and reports them to the central ServerPulse API.
 
+## Compatibility
+
+| | Supported |
+|---|---|
+| PHP | 8.1 – 8.5 |
+| Laravel | 10, 11, 12, 13 |
+
+One codebase covers all of them. The package only touches `illuminate/console`,
+`illuminate/http` and `illuminate/support`, and uses APIs that are identical across those majors, so
+there are no version branches and no conditional shims. The suite here runs against the newest major
+in the dev lock; the older majors are covered by the published constraints and can be checked with
+`composer update --with laravel/framework:^12.0 --with orchestra/testbench:^10.0 --dry-run`.
+
 ## Philosophy
 
 | Decision | Rationale |
