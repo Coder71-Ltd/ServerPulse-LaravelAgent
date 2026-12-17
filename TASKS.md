@@ -756,8 +756,8 @@
 - **Deliverable:** Package works in a real Laravel app
 
 #### 19.4 PHP Version Matrix Test
-- Test on PHP 8.1, 8.2, 8.3
-- Test on Laravel 10, Laravel 11
+- Test on PHP 8.1 – 8.5
+- Test on Laravel 10 – 13
 - **Deliverable:** Compatibility confirmed
 
 **Deliverable for TASK-19:** Comprehensive test suite passing across PHP/Laravel versions.
@@ -778,7 +778,7 @@
 
 #### 20.1 README.md
 - Installation: `composer require` + scheduling options
-- Requirements: PHP 8.1+, Laravel 10+
+- Requirements: PHP 8.1+, Laravel 10–13
 - What it does (monitoring + license tracking)
 - Nothing for end-user to do
 - Cron setup for Option B

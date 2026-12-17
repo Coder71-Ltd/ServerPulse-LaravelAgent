@@ -12,7 +12,6 @@ beforeEach(function () {
 
     config([
         'services.serverpulse.api_base' => env('SERVERPULSE_API_BASE', 'http://192.168.68.131:3000'),
-        'services.serverpulse.api_key' => env('SERVERPULSE_API_KEY'),
     ]);
 });
 
@@ -113,6 +112,7 @@ it('agent still reports when blocked (BLK-07: heartbeat continues)', function ()
             ],
             'log_paths' => [],
             'git_paths' => [],
+            '__validated_at' => time(),
         ]));
 
         $configService = new ConfigService($cachePath);

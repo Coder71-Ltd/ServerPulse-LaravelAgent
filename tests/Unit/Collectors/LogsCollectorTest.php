@@ -153,6 +153,55 @@ it('re-reads the initial tail when the cursor state version is old', function ()
     expect($collector->collect(['log_channels' => ['app']]))->toBe([]);
 });
 
+it('tails a channel that re-enters the selection', function () {
+    $dir = spCollectorDir();
+    $app = $dir.'/app.log';
+    $sms = $dir.'/sms.log';
+    file_put_contents($app, spMonolog('INFO', 'app line')."\n");
+    file_put_contents($sms, spMonolog('INFO', 'sms one')."\n");
+
+    $collector = spCollector([
+        'app' => ['driver' => 'single', 'path' => $app],
+        'sms' => ['driver' => 'single', 'path' => $sms],
+    ], $dir.'/state.json');
+
+    $first = $collector->collect(['log_channels' => ['app', 'sms'], 'log_first_run_bytes' => 65536]);
+    $collector->commit();
+    expect(array_column($first, 'channel'))->toContain('sms');
+
+    $collector->collect(['log_channels' => ['app'], 'log_first_run_bytes' => 65536]);
+    $collector->commit();
+
+    expect($collector->collect(['log_channels' => ['app'], 'log_first_run_bytes' => 65536]))->toBe([]);
+    $collector->commit();
+
+    // Re-selecting sms must show its history, not an empty row because a
+    // cursor from the earlier selection is already at EOF.
+    $again = $collector->collect(['log_channels' => ['app', 'sms'], 'log_first_run_bytes' => 65536]);
+
+    $smsResult = collect($again)->firstWhere('channel', 'sms');
+    expect($smsResult)->not->toBeNull();
+    expect($smsResult['entries'])->toHaveCount(1);
+    expect($smsResult['entries'][0]['message'])->toBe('sms one');
+});
+
+it('backfills tracked channels when the first-run tail is enabled later', function () {
+    $dir = spCollectorDir();
+    $file = $dir.'/app.log';
+    file_put_contents($file, spMonolog('INFO', 'already here')."\n");
+
+    $collector = spCollector(['app' => ['driver' => 'single', 'path' => $file]], $dir.'/state.json');
+
+    expect($collector->collect(['log_channels' => ['app'], 'log_first_run_bytes' => 0]))->toBe([]);
+    $collector->commit();
+
+    $result = $collector->collect(['log_channels' => ['app'], 'log_first_run_bytes' => 65536]);
+    $collector->commit();
+
+    expect($result)->toHaveCount(1);
+    expect($result[0]['entries'][0]['message'])->toBe('already here');
+});
+
 it('caps entries per run and continues on the next run', function () {
     $dir = spCollectorDir();
     $file = $dir.'/app.log';
@@ -374,6 +423,31 @@ it('reports discovered channels as an extra payload', function () {
 
     expect($extra)->toHaveKey('log_channels');
     expect(array_column($extra['log_channels'], 'name'))->toBe(['slack', 'sms']);
+});
+
+it('reports which channels were scanned even when nothing is new', function () {
+    $dir = spCollectorDir();
+    $file = $dir.'/app.log';
+    file_put_contents($file, spMonolog('INFO', 'one')."\n");
+
+    $collector = spCollector(['app' => ['driver' => 'single', 'path' => $file]], $dir.'/state.json');
+
+    $collector->collect([
+        'log_channels' => ['app'],
+        'log_first_run_bytes' => 65536,
+        'project_id' => 'proj_1',
+    ]);
+    $collector->commit();
+
+    $empty = $collector->collect(['log_channels' => ['app'], 'project_id' => 'proj_1']);
+    $extra = $collector->extraPayload();
+
+    expect($empty)->toBe([]);
+    expect($extra['logs_meta']['project_id'])->toBe('proj_1');
+    expect($extra['logs_meta']['selection'])->toBe(['app']);
+    expect($extra['logs_meta']['scanned'])->toHaveCount(1);
+    expect($extra['logs_meta']['scanned'][0]['channel'])->toBe('app');
+    expect($extra['logs_meta']['scanned'][0]['new_bytes'])->toBe(0);
 });
 
 it('returns a zero-count result for a missing channel file', function () {

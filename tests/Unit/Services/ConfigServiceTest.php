@@ -11,7 +11,6 @@ beforeEach(function () {
     Http::preventStrayRequests();
     config([
         'services.serverpulse.api_base' => 'https://test.example.com',
-        'services.serverpulse.api_key' => 'test_key_123',
     ]);
 });
 
@@ -43,41 +42,157 @@ afterEach(function () {
     cleanTestCache();
 });
 
-it('returns cached config when cache is fresh', function () {
-    $cached = ['enabled' => true, 'log_paths' => [['label' => 'app', 'path' => '/var/log/app.log']], 'git_paths' => [], 'collect' => ['server' => false]];
-    writeTestCache($cached, mtimeAgo: 100);
+it('returns a recently validated cache without contacting the API', function () {
+    $cached = [
+        'enabled' => true,
+        'log_paths' => [['label' => 'app', 'path' => '/var/log/app.log']],
+        'git_paths' => [],
+        'collect' => ['server' => false],
+        '__validated_at' => time(),
+    ];
+    writeTestCache($cached);
 
     $service = new ConfigService(tempCachePath());
     $result = $service->get();
 
-    expect($result)->toBe($cached);
+    expect($result)->toBe([
+        'enabled' => true,
+        'log_paths' => [['label' => 'app', 'path' => '/var/log/app.log']],
+        'git_paths' => [],
+        'collect' => ['server' => false],
+    ]);
     Http::assertNothingSent();
 });
 
-it('fetches from API when cache is stale and writes fresh cache', function () {
-    writeTestCache(['enabled' => true, 'log_paths' => [], 'git_paths' => [], 'collect' => []], mtimeAgo: 400);
-
-    $apiResponse = ['enabled' => true, 'log_paths' => [['label' => 'laravel', 'path' => '/var/www/storage/logs/laravel.log']], 'git_paths' => [['label' => 'main', 'path' => '/var/www']], 'collect' => ['server' => true]];
+it('revalidates an old cache and keeps it on HTTP 304', function () {
+    $cached = [
+        'enabled' => true,
+        'log_channels' => ['sms'],
+        'log_paths' => [],
+        'git_paths' => [],
+        'collect' => [],
+        '__validated_at' => time() - 31,
+        '__etag' => '"v1"',
+    ];
+    writeTestCache($cached);
 
     Http::fake([
-        'test.example.com/*' => Http::response($apiResponse, 200),
+        'test.example.com/*' => Http::response(null, 304),
     ]);
 
     $service = new ConfigService(tempCachePath());
     $result = $service->get();
 
+    expect($result['log_channels'])->toBe(['sms']);
+
+    Http::assertSent(function (Request $request) {
+        return $request->url() === 'https://test.example.com/v1/agent/config'
+            && $request->header('If-None-Match')[0] === '"v1"';
+    });
+
+    $cachedContents = json_decode(file_get_contents(tempCachePath()), true);
+    expect($cachedContents['__validated_at'])->toBeGreaterThan(time() - 5);
+    expect($cachedContents['log_channels'])->toBe(['sms']);
+});
+
+it('fetches from the API, stores the etag and hides meta keys', function () {
+    $apiResponse = [
+        'enabled' => true,
+        'project_id' => 'proj_1',
+        'domain' => 'example.com',
+        'log_channels' => ['sms'],
+        'log_paths' => [['label' => 'laravel', 'path' => '/var/www/storage/logs/laravel.log']],
+        'git_paths' => [['label' => 'main', 'path' => '/var/www']],
+        'collect' => ['server' => true],
+    ];
+
+    Http::fake([
+        'test.example.com/*' => Http::response($apiResponse, 200, ['ETag' => '"v2"']),
+    ]);
+    config(['app.url' => 'https://example.com']);
+
+    $service = new ConfigService(tempCachePath());
+    $result = $service->get();
+
     expect($result)->toBe($apiResponse);
+    expect($result)->not->toHaveKey('__etag');
+    expect($result)->not->toHaveKey('__validated_at');
 
     Http::assertSent(function (Request $request) {
         return $request->url() === 'https://test.example.com/v1/agent/config'
             && $request->method() === 'GET'
             && $request->header('X-Agent-Version')[0] === '1.1'
             && is_string($request->header('X-Agent-Domain')[0] ?? null)
-            && ($request->header('X-API-Key')[0] ?? '') === 'test_key_123';
+            && ! isset($request->header('X-API-Key')[0]);
     });
 
     $cachedContents = json_decode(file_get_contents(tempCachePath()), true);
-    expect($cachedContents)->toBe($apiResponse);
+    expect($cachedContents)->toMatchArray($apiResponse);
+    expect($cachedContents['__etag'])->toBe('"v2"');
+    expect($cachedContents['__validated_at'])->toBeInt();
+});
+
+it('ignores and strips an api_key supplied by an older server', function () {
+    Http::fake([
+        'test.example.com/*' => Http::response([
+            'enabled' => true,
+            'domain' => 'example.com',
+            'api_key' => 'server_supplied_key',
+            'log_channels' => ['sms'],
+        ], 200),
+    ]);
+    config(['app.url' => 'https://example.com']);
+
+    $service = new ConfigService(tempCachePath());
+    $result = $service->get();
+
+    expect($result)->not->toHaveKey('api_key');
+    expect($result['log_channels'])->toBe(['sms']);
+
+    $cached = json_decode(file_get_contents(tempCachePath()), true);
+    expect($cached)->not->toHaveKey('api_key');
+});
+
+it('strips a legacy cached api_key on revalidation', function () {
+    writeTestCache([
+        'enabled' => true,
+        'api_key' => 'legacy_cached_key',
+        'domain' => 'example.com',
+        'log_channels' => ['sms'],
+        '__validated_at' => time() - 31,
+        '__etag' => '"v3"',
+    ]);
+    config(['app.url' => 'https://example.com']);
+
+    Http::fake([
+        'test.example.com/*' => Http::response(null, 304),
+    ]);
+
+    $service = new ConfigService(tempCachePath());
+    $result = $service->get();
+
+    expect($result)->not->toHaveKey('api_key');
+
+    $cached = json_decode(file_get_contents(tempCachePath()), true);
+    expect($cached)->not->toHaveKey('api_key');
+});
+
+it('does not cache a configuration for a different domain', function () {
+    Http::fake([
+        'test.example.com/*' => Http::response([
+            'enabled' => true,
+            'domain' => 'admin.example.com',
+            'log_channels' => [],
+        ], 200),
+    ]);
+    config(['app.url' => 'https://example.com']);
+
+    $service = new ConfigService(tempCachePath());
+    $result = $service->get();
+
+    expect($result['enabled'])->toBeTrue();
+    expect($result['log_channels'])->toBe([]);
+    expect(file_exists(tempCachePath()))->toBeFalse();
 });
 
 it('writes disabled config and returns it on HTTP 410', function () {
@@ -94,9 +209,15 @@ it('writes disabled config and returns it on HTTP 410', function () {
     expect($cached['enabled'])->toBeFalse();
 });
 
-it('uses stale cache when API throws network error', function () {
-    $staleCache = ['enabled' => true, 'log_paths' => [['label' => 'old', 'path' => '/old/path']], 'git_paths' => [], 'collect' => []];
-    writeTestCache($staleCache, mtimeAgo: 400);
+it('uses stale cache when API throws a network error', function () {
+    $staleCache = [
+        'enabled' => true,
+        'log_paths' => [['label' => 'old', 'path' => '/old/path']],
+        'git_paths' => [],
+        'collect' => [],
+        '__validated_at' => time() - 400,
+    ];
+    writeTestCache($staleCache);
 
     Http::fake([
         'test.example.com/*' => function () {
@@ -107,10 +228,31 @@ it('uses stale cache when API throws network error', function () {
     $service = new ConfigService(tempCachePath());
     $result = $service->get();
 
-    expect($result)->toBe($staleCache);
+    expect($result['log_paths'])->toBe([['label' => 'old', 'path' => '/old/path']]);
 });
 
-it('uses fallback defaults when no cache and API is unreachable', function () {
+it('uses stale cache on a transient server error instead of empty defaults', function () {
+    $staleCache = [
+        'enabled' => true,
+        'log_channels' => ['sms'],
+        'log_paths' => [],
+        'git_paths' => [],
+        'collect' => [],
+        '__validated_at' => time() - 400,
+    ];
+    writeTestCache($staleCache);
+
+    Http::fake([
+        'test.example.com/*' => Http::response(['error' => 'rate limited'], 429),
+    ]);
+
+    $service = new ConfigService(tempCachePath());
+    $result = $service->get();
+
+    expect($result['log_channels'])->toBe(['sms']);
+});
+
+it('uses fallback defaults when no cache and the API fails', function () {
     Http::fake([
         'test.example.com/*' => Http::response(null, 500),
     ]);
@@ -125,28 +267,25 @@ it('uses fallback defaults when no cache and API is unreachable', function () {
     expect($result['collect'])->toHaveKeys(['server', 'web', 'php', 'database', 'git', 'logs', 'security', 'laravel', 'domain']);
 });
 
-it('uses cache at 299 seconds (within TTL) but fetches at 300 seconds', function () {
-    $cached = ['enabled' => true, 'log_paths' => [], 'git_paths' => [], 'collect' => []];
+it('revalidates the next call after the short interval', function () {
+    $cached = ['enabled' => true, 'log_channels' => ['sms'], 'log_paths' => [], 'git_paths' => [], 'collect' => []];
 
-    writeTestCache($cached, mtimeAgo: 299);
-    $service = new ConfigService(tempCachePath());
-    $withinResult = $service->get();
-    expect($withinResult)->toBe($cached);
-    Http::assertNothingSent();
+    writeTestCache($cached + ['__validated_at' => time() - 31]);
+    $first = new ConfigService(tempCachePath());
 
-    writeTestCache($cached, mtimeAgo: 300);
-
-    $apiResponse = ['enabled' => true, 'log_paths' => [], 'git_paths' => [], 'collect' => ['server' => true]];
+    $apiResponse = ['enabled' => true, 'domain' => 'example.com', 'log_channels' => ['sms', 'daily'], 'log_paths' => [], 'git_paths' => [], 'collect' => []];
     Http::fake([
         'test.example.com/*' => Http::response($apiResponse, 200),
     ]);
+    config(['app.url' => 'https://example.com']);
 
-    $expiredResult = $service->get();
-    expect($expiredResult)->toBe($apiResponse);
+    $result = $first->get();
+
+    expect($result['log_channels'])->toBe(['sms', 'daily']);
     Http::assertSentCount(1);
 });
 
-it('marks the agent as disabled', function () {
+it('marks the agent as disabled without contacting the API', function () {
     $service = new ConfigService(tempCachePath());
     $service->markDisabled();
 
@@ -155,40 +294,7 @@ it('marks the agent as disabled', function () {
 
     $result = $service->get();
     expect($result['enabled'])->toBeFalse();
-});
-
-it('resolves api key from cached agent config first', function () {
-    writeTestCache(['enabled' => true, 'api_key' => 'cached_key_abc'], mtimeAgo: 100);
-
-    $service = new ConfigService(tempCachePath());
-
-    expect($service->resolveApiKey())->toBe('cached_key_abc');
-});
-
-it('falls back to configured api key when cache has none', function () {
-    writeTestCache(['enabled' => true], mtimeAgo: 100);
-
-    $service = new ConfigService(tempCachePath());
-
-    expect($service->resolveApiKey())->toBe('test_key_123');
-});
-
-it('returns null api key when neither cache nor config provide one', function () {
-    writeTestCache(['enabled' => true], mtimeAgo: 100);
-
-    config(['services.serverpulse.api_key' => null]);
-
-    $service = new ConfigService(tempCachePath());
-
-    expect($service->resolveApiKey())->toBeNull();
-});
-
-it('prefers stale cache api key even when cache is expired', function () {
-    writeTestCache(['enabled' => true, 'api_key' => 'stale_key_xyz'], mtimeAgo: 3600);
-
-    $service = new ConfigService(tempCachePath());
-
-    expect($service->resolveApiKey())->toBe('stale_key_xyz');
+    Http::assertNothingSent();
 });
 
 it('resolves agent domain from app.url host first', function () {
@@ -213,7 +319,9 @@ it('falls back to HTTP_HOST when app.url has no host', function () {
     unset($_SERVER['HTTP_HOST']);
 });
 
-it('sends api key header on config fetch when available', function () {
+it('never sends an api key header', function () {
+    config(['services.serverpulse.api_key' => 'should_be_ignored']);
+
     Http::fake([
         'test.example.com/*' => Http::response(['enabled' => true], 200),
     ]);
@@ -223,6 +331,6 @@ it('sends api key header on config fetch when available', function () {
 
     Http::assertSent(function (Request $request) {
         return $request->url() === 'https://test.example.com/v1/agent/config'
-            && $request->header('X-API-Key')[0] === 'test_key_123';
+            && ! isset($request->header('X-API-Key')[0]);
     });
 });
